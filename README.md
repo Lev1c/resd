@@ -140,74 +140,719 @@ reality.sni
 
 ## API
 
-Health:
+Ниже описаны основные routes, которые нужны боту, админке, платежному провайдеру и VPN-клиентам. В примерах используется:
 
-```http
-GET /health
+```bash
+MAIN=http://159.194.205.153:3000
+TG=1234567819
 ```
 
-Публичные тарифы:
+### Health
 
-```http
-GET /plans
-GET /plans/:code
+Проверка, что основной backend живой.
+
+```bash
+curl $MAIN/health
 ```
 
-Подписка:
+Примерный ответ:
 
-```http
-GET /sub/:subId
-GET /sub/:subId?raw=1
+```json
+{
+  "ok": true,
+  "service": "vpn-main-backend",
+  "time": "2026-05-01T14:18:42.489Z"
+}
 ```
 
-Обычный браузер получает HTML-страницу. `?raw=1` возвращает base64 subscription payload для VPN-клиентов.
+### Тарифы
 
-Пользователи:
+Получить список активных тарифов для бота или сайта оплаты.
 
-```http
-POST /internal/users/telegram/upsert
-GET  /internal/users/by-telegram/:telegramId
-GET  /internal/users/by-telegram/:telegramId/state
-GET  /internal/users/by-telegram/:telegramId/subscription-summary
-GET  /internal/users/by-telegram/:telegramId/full
-GET  /internal/users/by-telegram/:telegramId/balance
-POST /internal/users/by-telegram/:telegramId/balance/set
-GET  /internal/users/:userId
+```bash
+curl $MAIN/plans
 ```
 
-Платежи:
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "addOns": {
+    "extraDevice": {
+      "priceRub": 99,
+      "duration": "until_subscription_expires"
+    }
+  },
+  "plans": [
+    {
+      "code": "1m",
+      "title": "1 месяц",
+      "durationDays": 30,
+      "priceRub": 149,
+      "includedDevices": 3,
+      "isActive": true,
+      "sortOrder": 1
+    }
+  ]
+}
+```
+
+Получить один тариф по коду.
+
+```bash
+curl $MAIN/plans/1m
+```
+
+Если тариф найден:
+
+```json
+{
+  "ok": true,
+  "plan": {
+    "code": "1m",
+    "title": "1 месяц",
+    "durationDays": 30,
+    "priceRub": 149,
+    "includedDevices": 3
+  }
+}
+```
+
+Если тарифа нет: `404 Plan not found`.
+
+Внутренний список тарифов для бота/admin тоже доступен здесь:
+
+```bash
+curl $MAIN/internal/plans
+```
+
+Ответ по смыслу такой же: активные тарифы и цена дополнительного устройства.
+
+### Подписка Для VPN-Клиентов
+
+Эти routes получает сам пользователь или VPN-клиент. `subId` принадлежит конкретному устройству из `userdevices`.
+
+Открыть HTML-страницу подписки:
+
+```bash
+curl -I -H "Accept: text/html" $MAIN/sub/<subId>
+```
+
+Браузер получит HTML-страницу с кнопками копирования и инструкциями для клиентов.
+
+Получить raw subscription payload для v2ray/Hiddify/Nekobox:
+
+```bash
+curl -s "$MAIN/sub/<subId>?raw=1"
+```
+
+Ответ: base64-строка. После декодирования должны быть `vless://` ссылки:
+
+```bash
+curl -s "$MAIN/sub/<subId>?raw=1" | base64 -d
+```
+
+Пример после decode:
+
+```text
+vless://<uuid>@194.146.223.63:443?type=tcp&security=reality&encryption=none&pbk=<publicKey>&sid=b4d2&sni=www.cloudflare.com&fp=chrome&flow=xtls-rprx-vision#Netherlands
+```
+
+Если устройство отозвано или ссылка была ротирована: `404 Not found`.
+
+### Пользователи
+
+Создать или обновить пользователя Telegram. Этот route вызывает бот при `/start` или перед оплатой.
+
+```bash
+curl -X POST $MAIN/internal/users/telegram/upsert \
+  -H "Content-Type: application/json" \
+  -d '{"telegramId":1234567819,"username":"test_user","firstName":"Test","lastName":"User"}'
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "isPaid": false,
+  "user": {
+    "id": "mongoUserId",
+    "telegramId": 1234567819,
+    "username": "test_user",
+    "status": "active"
+  },
+  "subscription": {
+    "planCode": "trial",
+    "status": "expired",
+    "expiresAt": null
+  },
+  "accessToken": "jwt..."
+}
+```
+
+Получить короткое состояние пользователя по `telegramId`.
+
+```bash
+curl $MAIN/internal/users/by-telegram/$TG
+curl $MAIN/internal/users/by-telegram/$TG/state
+```
+
+Используется ботом, чтобы понять: подписка активна или надо предложить оплату.
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "isPaid": true,
+  "user": {
+    "telegramId": 1234567819,
+    "status": "active"
+  },
+  "subscription": {
+    "planCode": "1m",
+    "status": "active",
+    "expiresAt": "2026-05-31T13:42:59.289Z"
+  },
+  "payment": {
+    "transactionId": "platega-id",
+    "status": "CONFIRMED",
+    "amount": 149,
+    "redirectUrl": ""
+  }
+}
+```
+
+Получить сводку по подписке и лимитам устройств.
+
+```bash
+curl $MAIN/internal/users/by-telegram/$TG/subscription-summary
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "subscription": {
+    "planCode": "1m",
+    "status": "active",
+    "expiresAt": "2026-05-31T13:42:59.289Z"
+  },
+  "plan": {
+    "code": "1m",
+    "priceRub": 149,
+    "includedDevices": 3
+  },
+  "devices": {
+    "included": 3,
+    "extra": 2,
+    "limit": 5,
+    "active": 2,
+    "revoked": 1,
+    "addons": []
+  }
+}
+```
+
+Получить полную карточку пользователя: баланс, подписка, устройства, платежи, история баланса.
+
+```bash
+curl "$MAIN/internal/users/by-telegram/$TG/full?paymentsLimit=5"
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "user": {
+    "id": "mongoUserId",
+    "telegramId": 1234567819,
+    "username": "test_user"
+  },
+  "balance": {
+    "amount": 351,
+    "currency": "RUB"
+  },
+  "subscription": {
+    "planCode": "1m",
+    "status": "active",
+    "isActive": true,
+    "expiresAt": "2026-05-31T13:42:59.289Z"
+  },
+  "devices": {
+    "included": 3,
+    "extra": 0,
+    "limit": 3,
+    "active": 1,
+    "items": [
+      {
+        "id": "deviceId",
+        "name": "Main device",
+        "status": "active",
+        "subId": "aa069f936a21925c",
+        "subscriptionUrl": "http://159.194.205.153:3000/sub/aa069f936a21925c"
+      }
+    ]
+  },
+  "payments": [],
+  "balanceTransactions": []
+}
+```
+
+Получить баланс.
+
+```bash
+curl $MAIN/internal/users/by-telegram/$TG/balance
+```
+
+Выставить баланс вручную. Это admin/test route, не пользовательская операция.
+
+```bash
+curl -X POST $MAIN/internal/users/by-telegram/$TG/balance/set \
+  -H "Content-Type: application/json" \
+  -d '{"amount":500,"currency":"RUB","reason":"manual test balance"}'
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "user": {
+    "telegramId": 1234567819
+  },
+  "balance": {
+    "amount": 500,
+    "currency": "RUB"
+  }
+}
+```
+
+Получить пользователя по Mongo `_id`. Это legacy/admin route; в новых интеграциях лучше использовать `telegramId`.
+
+```bash
+curl $MAIN/internal/users/<mongoUserId>
+```
+
+### Платежи
+
+Создать платеж на тариф или продление. Если баланса хватает, платеж сразу подтверждается и подписка активируется. Если баланса не хватает, создается платеж Platega только на недостающую сумму.
+
+```bash
+curl -X POST $MAIN/internal/payments/create \
+  -H "Content-Type: application/json" \
+  -d '{"telegramId":1234567819,"planCode":"1m"}'
+```
+
+Пример, если баланс покрыл всю сумму:
+
+```json
+{
+  "ok": true,
+  "subscription": {
+    "planCode": "1m",
+    "status": "active",
+    "expiresAt": "2026-05-31T13:42:59.289Z"
+  },
+  "payment": {
+    "status": "CONFIRMED",
+    "kind": "plan",
+    "amount": 149,
+    "balanceAmount": 149,
+    "providerAmount": 0,
+    "redirectUrl": ""
+  }
+}
+```
+
+Пример, если нужно доплатить через Platega:
+
+```json
+{
+  "ok": true,
+  "payment": {
+    "transactionId": "platega-transaction-id",
+    "status": "PENDING",
+    "amount": 149,
+    "balanceAmount": 50,
+    "providerAmount": 99,
+    "redirectUrl": "https://app.platega.io/payment/..."
+  }
+}
+```
+
+Создать платеж на дополнительные слоты устройств. Требуется активная подписка.
+
+```bash
+curl -X POST $MAIN/internal/payments/device-addon/create \
+  -H "Content-Type: application/json" \
+  -d '{"telegramId":1234567819,"deviceSlots":2}'
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "payment": {
+    "kind": "device_addon",
+    "status": "CONFIRMED",
+    "amount": 198,
+    "deviceSlots": 2,
+    "balanceAmount": 198,
+    "providerAmount": 0
+  }
+}
+```
+
+Проверить статус платежа в Platega и применить его, если он стал `CONFIRMED`.
+
+```bash
+curl $MAIN/internal/payments/<transactionId>/status
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "payment": {
+    "transactionId": "platega-transaction-id",
+    "status": "CONFIRMED"
+  },
+  "providerStatus": {
+    "status": "CONFIRMED"
+  }
+}
+```
+
+Webhook от Platega. Его вызывает Platega, вручную обычно не дергать.
 
 ```http
-POST /internal/payments/create
-POST /internal/payments/device-addon/create
-GET  /internal/payments/:transactionId/status
 POST /webhooks/platega/payment-status
 ```
 
-VPN:
+Назначение webhook:
 
-```http
-GET  /internal/vpn/locations
-GET  /internal/vpn/by-telegram/:telegramId
-GET  /internal/vpn/by-telegram/:telegramId/devices
-POST /internal/vpn/by-telegram/:telegramId/devices
-POST /internal/vpn/by-telegram/:telegramId/devices/:deviceId/rotate
-POST /internal/vpn/by-telegram/:telegramId/devices/:deviceId/revoke
-POST /internal/vpn/by-telegram/:telegramId/reprovision
-POST /internal/vpn/by-telegram/:telegramId/deprovision
-GET  /internal/vpn/by-telegram/:telegramId/preview/:locationCode
+- обновить `payments.status`;
+- применить тариф или add-on, если статус `CONFIRMED`;
+- вызвать provisioning VPN после успешной оплаты;
+- не применить один и тот же платеж два раза благодаря `appliedAt`.
+
+### VPN И Устройства
+
+Получить публичный список активных VPN-локаций.
+
+```bash
+curl $MAIN/internal/vpn/locations
 ```
 
-Локации:
+Примерный ответ:
 
-```http
-GET   /internal/locations
-GET   /internal/locations?includeInactive=1
-GET   /internal/locations/:code
-GET   /internal/locations/:code?includeSecret=1
-POST  /internal/locations
-PATCH /internal/locations/:code
-PATCH /internal/locations/:code/active
+```json
+{
+  "ok": true,
+  "locations": [
+    {
+      "code": "nl",
+      "title": "Нидерланды",
+      "flag": "NL",
+      "entryHost": "194.146.223.63",
+      "entryPort": 443
+    }
+  ]
+}
+```
+
+Получить VPN-доступ пользователя. Если подписка активна, backend создаст дефолтное устройство при первом запросе.
+
+```bash
+curl $MAIN/internal/vpn/by-telegram/$TG
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "hasAccount": true,
+  "account": {
+    "id": "deviceId",
+    "uuid": "873e1bf2-12f9-4f16-b9bb-5b2c49b3c27d",
+    "subId": "aa069f936a21925c",
+    "name": "Main device",
+    "subscriptionUrl": "http://159.194.205.153:3000/sub/aa069f936a21925c",
+    "subscriptionStatus": {
+      "status": "active",
+      "expiresAt": "2026-05-31T13:42:59.289Z"
+    }
+  },
+  "devices": [
+    {
+      "id": "deviceId",
+      "uuid": "873e1bf2-12f9-4f16-b9bb-5b2c49b3c27d",
+      "subId": "aa069f936a21925c",
+      "name": "Main device",
+      "status": "active",
+      "subscriptionUrl": "http://159.194.205.153:3000/sub/aa069f936a21925c"
+    }
+  ]
+}
+```
+
+Получить список устройств и лимит.
+
+```bash
+curl $MAIN/internal/vpn/by-telegram/$TG/devices
+```
+
+Создать новое устройство. Backend проверит активную подписку и лимит.
+
+```bash
+curl -X POST $MAIN/internal/vpn/by-telegram/$TG/devices \
+  -H "Content-Type: application/json" \
+  -d '{"name":"iPhone","platform":"ios"}'
+```
+
+Если лимит не превышен:
+
+```json
+{
+  "ok": true,
+  "device": {
+    "id": "deviceId",
+    "name": "iPhone",
+    "platform": "ios",
+    "status": "active",
+    "subId": "newSubId",
+    "subscriptionUrl": "http://159.194.205.153:3000/sub/newSubId"
+  },
+  "results": [
+    {
+      "deviceId": "deviceId",
+      "results": [
+        {
+          "locationCode": "nl",
+          "ok": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+Если лимит устройств исчерпан:
+
+```json
+{
+  "message": "Device limit reached",
+  "details": {
+    "activeDevices": 3,
+    "deviceLimit": 3
+  }
+}
+```
+
+Ротировать устройство, если ссылка утекла. Старый `uuid` удаляется из 3x-ui, старый `subId` больше не работает, создается новый `uuid/subId`.
+
+```bash
+curl -X POST $MAIN/internal/vpn/by-telegram/$TG/devices/<deviceId>/rotate
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "oldUuid": "old-client-uuid",
+  "oldSubId": "oldSubId",
+  "device": {
+    "id": "deviceId",
+    "uuid": "new-client-uuid",
+    "subId": "newSubId",
+    "subscriptionUrl": "http://159.194.205.153:3000/sub/newSubId"
+  },
+  "deleteResults": [
+    {
+      "locationCode": "nl",
+      "ok": true
+    }
+  ]
+}
+```
+
+После rotate проверить, что старая ссылка умерла:
+
+```bash
+curl -i $MAIN/sub/<oldSubId>
+```
+
+Ожидаемо: `404 Not found`.
+
+Отозвать устройство полностью. Устройство станет `revoked`, subscription URL больше не отдается.
+
+```bash
+curl -X POST $MAIN/internal/vpn/by-telegram/$TG/devices/<deviceId>/revoke
+```
+
+Перепровиженить все активные устройства во все активные локации. Используется после ручного исправления локации, Reality-параметров, agent или после миграции.
+
+```bash
+curl -X POST $MAIN/internal/vpn/by-telegram/$TG/reprovision
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "entitlement": {
+    "includedDevices": 3,
+    "extraDevices": 0,
+    "deviceLimit": 3
+  },
+  "devices": [
+    {
+      "id": "deviceId",
+      "status": "active",
+      "subscriptionUrl": "http://159.194.205.153:3000/sub/subId"
+    }
+  ],
+  "results": [
+    {
+      "deviceId": "deviceId",
+      "results": [
+        {
+          "locationCode": "nl",
+          "ok": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+Удалить всех активных клиентов пользователя из 3x-ui, не удаляя документы устройств из Mongo.
+
+```bash
+curl -X POST $MAIN/internal/vpn/by-telegram/$TG/deprovision
+```
+
+Предпросмотр одиночной VLESS-ссылки по локации. Нужен для диагностики, обычно пользователю лучше давать subscription URL.
+
+```bash
+curl $MAIN/internal/vpn/by-telegram/$TG/preview/nl
+```
+
+Пример:
+
+```json
+{
+  "ok": true,
+  "link": "vless://uuid@194.146.223.63:443?type=tcp&security=reality..."
+}
+```
+
+### Локации
+
+Получить активные локации.
+
+```bash
+curl $MAIN/internal/locations
+```
+
+Получить все локации, включая выключенные.
+
+```bash
+curl "$MAIN/internal/locations?includeInactive=1"
+```
+
+Примерный ответ:
+
+```json
+{
+  "ok": true,
+  "locations": [
+    {
+      "code": "nl",
+      "title": "Нидерланды",
+      "agentBaseUrl": "http://194.146.223.63:8081",
+      "agentSecret": "***",
+      "inboundId": 1,
+      "entryHost": "194.146.223.63",
+      "entryPort": 443,
+      "reality": {
+        "publicKey": "realPublicKey",
+        "shortId": "b4d2",
+        "sni": "www.cloudflare.com",
+        "fingerprint": "chrome"
+      },
+      "isActive": true
+    }
+  ]
+}
+```
+
+Получить одну локацию. `includeSecret=1` показывает `agentSecret`, использовать только в admin/debug.
+
+```bash
+curl $MAIN/internal/locations/nl
+curl "$MAIN/internal/locations/nl?includeSecret=1"
+```
+
+Создать локацию.
+
+```bash
+curl -X POST $MAIN/internal/locations \
+  -H "Content-Type: application/json" \
+  -d '{
+    "code": "nl",
+    "title": "Нидерланды",
+    "flag": "NL",
+    "agentBaseUrl": "http://194.146.223.63:8081",
+    "agentSecret": "SECRET_FROM_AGENT_ENV",
+    "agentServiceName": "main-backend",
+    "inboundId": 1,
+    "entryHost": "194.146.223.63",
+    "entryPort": 443,
+    "reality": {
+      "publicKey": "REAL_PUBLIC_KEY_FROM_3XUI",
+      "shortId": "b4d2",
+      "sni": "www.cloudflare.com",
+      "fingerprint": "chrome"
+    },
+    "flow": "xtls-rprx-vision",
+    "network": "tcp",
+    "sortOrder": 1,
+    "isActive": true
+  }'
+```
+
+Обновить часть параметров локации.
+
+```bash
+curl -X PATCH $MAIN/internal/locations/nl \
+  -H "Content-Type: application/json" \
+  -d '{
+    "reality": {
+      "publicKey": "NEW_PUBLIC_KEY",
+      "shortId": "b4d2",
+      "sni": "www.cloudflare.com",
+      "fingerprint": "chrome"
+    }
+  }'
+```
+
+Включить или выключить локацию.
+
+```bash
+curl -X PATCH $MAIN/internal/locations/nl/active \
+  -H "Content-Type: application/json" \
+  -d '{"isActive":false}'
 ```
 
 ## Логика Платежей
